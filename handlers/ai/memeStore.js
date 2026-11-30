@@ -468,11 +468,11 @@ function memeTagOfAttachment(attachment, key = defaultKey()) {
 }
 
 /**
- * Bot 自己發的訊息內容是不是一則表情包網址（網址模式送出的）：不是回傳 undefined；
- * 是的話回傳名字（對不到時回傳 null）。只看目前的 MEME_PUBLIC_URL，換過網域後舊訊息會被當成一般網址。
- * 人格從網址自己解析（<前綴>/<人格>/<SMALL_DIR>/<檔名>）；代號不合法時視為對不到（null）。
+ * 訊息內容是不是一則表情包網址（網址模式送出的）：不是回傳 undefined；格式對但對不到圖庫（或人格代號不合法）回傳 null；
+ * 對得到回傳那張表情包。只看目前的 MEME_PUBLIC_URL，換過網域後舊訊息會被當成一般網址。
+ * 人格從網址自己解析（<前綴>/<人格>/<SMALL_DIR>/<檔名>）。
  */
-function memeTagOfContent(content) {
+function memeOfContent(content) {
     const base = publicBase();
     if (!base || typeof content !== 'string') return undefined;
     const text = content.trim();
@@ -482,7 +482,27 @@ function memeTagOfContent(content) {
     let key;
     try { key = decodeURIComponent(m[1]); } catch { return null; }
     if (!MODE_KEY_RE.test(key)) return null;
-    return load(key).byFileKey.get(m[2].toLowerCase())?.name ?? null;
+    return load(key).byFileKey.get(m[2].toLowerCase()) ?? null;
+}
+
+/**
+ * Bot 自己發的訊息內容是不是一則表情包網址：不是回傳 undefined；是的話回傳名字（對不到時回傳 null）。見 memeOfContent。
+ */
+function memeTagOfContent(content) {
+    const meme = memeOfContent(content);
+    return meme ? meme.name : meme;
+}
+
+/**
+ * 表情包網址 → 改成附件送的形式（本機的縮小版）。Discord 偶爾抓不到網址的圖（抓圖逾時、中途斷線，而且不會重試），
+ * 訊息就只剩一行網址，這時用它把訊息原地改成附件。不是表情包網址、或本機沒有縮小版時回傳 null。
+ * @returns {{ attachment: string, name: string } | null}
+ */
+function attachmentOfContent(content) {
+    const meme = memeOfContent(content);
+    if (!meme) return null;
+    const file = readySmall(meme);
+    return file ? { attachment: file, name: `meme-${meme.hash}${meme.ext}` } : null;
 }
 
 /**
@@ -511,6 +531,7 @@ module.exports = {
     toFiles,
     memeTagOfAttachment,
     memeTagOfContent,
+    attachmentOfContent,
     buildPayloads,
     publicBase,
     MAX_PER_REPLY,

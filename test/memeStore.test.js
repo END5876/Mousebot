@@ -228,6 +228,51 @@ test('網址模式：Bot 自己發的表情包網址還原成名字', async () =
   });
 });
 
+test('網址模式：表情包網址換回本機縮小版附件（沒出圖時的補救用）', async () => {
+  reset({ 'memes.json': kit(KIT) });
+  const smallDir = path.join(DIR, '.cache', 'small-160');
+  fs.mkdirSync(smallDir, { recursive: true });
+  fs.writeFileSync(path.join(smallDir, 'aaaaaaaaaaaa.gif'), 'gif');
+  await withPublicUrl('https://meme.example.com', async () => {
+    const hash = memeStore._internal.hashId('p/1N01_摸鱼');
+    assert.deepEqual(memeStore.attachmentOfContent('https://meme.example.com/testfish/small-160/aaaaaaaaaaaa.gif'),
+      { attachment: path.join(smallDir, 'aaaaaaaaaaaa.gif'), name: `meme-${hash}.gif` });
+    // 有這張但本機沒縮小版、對不到、不是表情包網址：都回傳 null
+    assert.equal(memeStore.attachmentOfContent('https://meme.example.com/testfish/small-160/bbbbbbbbbbbb.gif'), null);
+    assert.equal(memeStore.attachmentOfContent('https://meme.example.com/testfish/small-160/ffffffffffff.gif'), null);
+    assert.equal(memeStore.attachmentOfContent('哈哈'), null);
+  });
+});
+
+test('watchMemeEmbed：表情包網址沒出圖就原地改成附件；有圖、不是表情包都不動', async () => {
+  reset({ 'memes.json': kit(KIT) });
+  const smallDir = path.join(DIR, '.cache', 'small-160');
+  fs.mkdirSync(smallDir, { recursive: true });
+  fs.writeFileSync(path.join(smallDir, 'aaaaaaaaaaaa.gif'), 'gif');
+  const { watchMemeEmbed } = require('../handlers/ai/aiReply');
+  const url = 'https://meme.example.com/testfish/small-160/aaaaaaaaaaaa.gif';
+  const wait = () => new Promise(r => setTimeout(r, 30));
+
+  await withPublicUrl('https://meme.example.com', async () => {
+    const run = async (sent, fresh) => {
+      const edits = [];
+      watchMemeEmbed(sent, { refetch: async () => fresh, edit: async (msg, p) => { edits.push(p); } }, 1);
+      await wait();
+      return edits;
+    };
+    const noEmbed = await run({ id: '1', content: url }, { id: '1', content: url, embeds: [] });
+    assert.equal(noEmbed.length, 1);
+    assert.equal(noEmbed[0].content, '');
+    assert.equal(noEmbed[0].files[0].attachment, path.join(smallDir, 'aaaaaaaaaaaa.gif'));
+    assert.deepEqual(await run({ id: '2', content: url }, { id: '2', content: url, embeds: [{}] }), []);
+    assert.deepEqual(await run({ id: '3', content: '哈哈' }, { id: '3', content: '哈哈', embeds: [] }), []);
+    assert.deepEqual(await run(null, null), []);
+    // 讀訊息失敗：只記 log，不丟例外
+    watchMemeEmbed({ id: '4', content: url }, { refetch: async () => { throw new Error('Missing Access'); }, edit: assert.fail }, 1);
+    await wait();
+  });
+});
+
 test('memeTagOfAttachment：Bot 的表情包附件還原成名字，雜湊對不到回 null，不是表情包回 undefined', () => {
   reset({ 'memes.json': kit(KIT) });
   const hash = memeStore._internal.hashId('p/1N01_摸鱼');

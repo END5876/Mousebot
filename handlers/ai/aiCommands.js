@@ -14,7 +14,7 @@ const { isOwner } = require('../../utils/config');
 const features = require('../../utils/features');
 const { isQuotaError, quotaMessage } = require('./aiQuota');
 const logger = require('../../utils/logger');
-const { MISSING_SIGNATURE_HINT, labelOf, sendWithMemeFallback } = require('./aiReply');
+const { MISSING_SIGNATURE_HINT, labelOf, sendWithMemeFallback, watchMemeEmbed } = require('./aiReply');
 
 const modeSelector = () => require('./modeSelector');
 // AI 回覆朗讀（handlers/ai/aiTTS）；TTS 模組停用時是 null
@@ -72,16 +72,23 @@ async function handleAsk(interaction) {
 
         // 表情包附件跟在最後一塊文字上；只有圖時 payloads 只有一個 { files }
         const [first, ...rest] = buildPayloads(chunks, files);
+        // 表情包網址沒出圖時改成附件：回覆和後續訊息都走 interaction 的 webhook（15 分鐘內有效）
+        const interactionOps = {
+            refetch: msg => interaction.fetchReply(msg.id),
+            edit: (msg, payload) => interaction.editReply({ ...payload, message: msg.id }),
+        };
         const replyMsg = await sendWithMemeFallback(p => interaction.editReply(p), first);
         if (!replyMsg) {
             await interaction.deleteReply().catch(() => {});
             return;
         }
         recordBotMessageContext(replyMsg.id, mode, userId, userName, logExtra);
+        watchMemeEmbed(replyMsg, interactionOps);
 
         for (const payload of rest) {
             const followUpMsg = await sendWithMemeFallback(p => interaction.followUp({ ...p, fetchReply: true }), payload);
             if (followUpMsg) recordBotMessageContext(followUpMsg.id, mode, userId, userName, logExtra);
+            watchMemeEmbed(followUpMsg, interactionOps);
         }
 
         if (!skipTTS) await aiTts()?.speakWithTTS(interaction, answer, guildId);
