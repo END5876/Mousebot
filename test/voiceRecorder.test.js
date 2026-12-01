@@ -244,6 +244,61 @@ test('錄音（真的 Opus）：去掉靜音後的檔案 ffmpeg 解得開，長�
   recorder._reset();
 });
 
+test('錄音：關閉前把檔案收尾、存進度，場次保留；重啟後接著錄', async (t) => {
+  const conn = joinVoiceChannel({ channelId: VC, guildId: GUILD, adapterCreator: () => ({ sendPayload: () => true, destroy() {} }) });
+  t.after(() => { try { conn.destroy(); } catch {} });
+  recorder.init(fakeClient());
+  const c = recorder.startRecording({ guildId: GUILD, starterId: null });
+  await speak(conn, 'u1', packets(20)); // 0.4 秒：還在 Ogg 的緩衝裡、沒寫成頁
+  const file = path.join(TMP, 'recordings', c.id, c.users.u1.files[0]);
+
+  await recorder._flushAll();
+  // 收尾後最後一頁是結尾頁（header_type 有 EOS 旗標 0x04），緩衝的封包都寫進去了
+  const buf = fs.readFileSync(file);
+  const last = buf.lastIndexOf(Buffer.from('OggS'));
+  assert.equal(buf[last + 5] & 0x04, 0x04, '最後一頁要是結尾頁');
+  assert.equal(Number(buf.readBigUInt64LE(last + 6)), 20 * 960, '20 個封包都寫進去');
+  assert.equal(recorder.isAttached(GUILD), false);
+  const saved = JSON.parse(fs.readFileSync(path.join(TMP, 'recordings', 'active.json'), 'utf8'));
+  assert.ok(saved[GUILD], '場次還在進度檔裡');
+  assert.ok(Math.abs(saved[GUILD].users.u1.effectiveSec - 0.4) < 0.001);
+
+  // 重啟
+  recorder._reset();
+  recorder.init(fakeClient());
+  recorder._watch();
+  assert.equal(recorder.isAttached(GUILD), true);
+  await speak(conn, 'u1', packets(10));
+  assert.equal(recorder.getCampaign(GUILD).users.u1.files.length, 2);
+  await recorder.stopRecording(GUILD);
+  recorder._reset();
+});
+
+test('錄音：進度檔沒記到最後一個檔案（當掉）時，重啟後不會蓋掉已經錄好的檔案', async (t) => {
+  const conn = joinVoiceChannel({ channelId: VC, guildId: GUILD, adapterCreator: () => ({ sendPayload: () => true, destroy() {} }) });
+  t.after(() => { try { conn.destroy(); } catch {} });
+  recorder.init(fakeClient());
+  const c = recorder.startRecording({ guildId: GUILD, starterId: null });
+  const stateFile = path.join(TMP, 'recordings', 'active.json');
+  const before = fs.readFileSync(stateFile, 'utf8'); // u1 還沒開口時的進度
+  await speak(conn, 'u1', packets(60));
+  const first = path.join(TMP, 'recordings', c.id, c.users.u1.files[0]);
+  await recorder._flushAll();
+  const size = fs.statSync(first).size;
+
+  // 當掉：進度檔停在 u1 開口之前
+  fs.writeFileSync(stateFile, before);
+  recorder._reset();
+  recorder.init(fakeClient());
+  recorder._watch();
+  await speak(conn, 'u1', packets(10));
+  const c2 = recorder.getCampaign(GUILD);
+  assert.match(c2.users.u1.files[0], /_002\.ogg$/, '跳過已經存在的 001');
+  assert.equal(fs.statSync(first).size, size, '001 沒有被蓋掉');
+  await recorder.stopRecording(GUILD);
+  recorder._reset();
+});
+
 test('錄音：連線斷掉就暫停，新連線出現後接回', async (t) => {
   const conn = joinVoiceChannel({ channelId: VC, guildId: GUILD, adapterCreator: () => ({ sendPayload: () => true, destroy() {} }) });
   recorder.init(fakeClient());

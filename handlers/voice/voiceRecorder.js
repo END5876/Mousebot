@@ -171,16 +171,20 @@ function userEntry(c, userId) {
 }
 
 function openPart(c, u, track) {
-  u.part++;
   const userDir = path.join(campaignDir(c), u.name);
   fs.mkdirSync(userDir, { recursive: true });
-  // 檔名帶場次：多場的檔案丟進同一個 voice-kit raw\<名字>\ 也不會撞名
-  const rel = path.join(u.name, `${c.id}_${String(u.part).padStart(3, '0')}.ogg`);
-  // 開檔時就記進清單：程式當掉時檔案沒有結尾頁，但 ffmpeg 一樣讀得到前面的內容
+  // 檔名帶場次：多場的檔案丟進同一個 voice-kit raw\<名字>\ 也不會撞名。
+  // 已經存在的檔名一律跳過：程式當掉時進度檔可能還沒記到最後一個序號，不能蓋掉已經錄好的檔案
+  let rel;
+  do {
+    u.part++;
+    rel = path.join(u.name, `${c.id}_${String(u.part).padStart(3, '0')}.ogg`);
+  } while (fs.existsSync(path.join(campaignDir(c), rel)));
+  // 開檔時就記進清單並立刻存進度（開檔不頻繁）：程式當掉時檔案沒有結尾頁，但 ffmpeg 一樣讀得到前面的內容
   u.files.push(rel);
   track.writer = new OggOpusWriter(path.join(campaignDir(c), rel));
   track.writerRel = rel;
-  dirty = true;
+  save();
 }
 
 function closePart(c, u, track) {
@@ -370,10 +374,27 @@ function onVoiceStateUpdate(oldState, newState) {
 }
 
 // ── 對外 API ───────────────────────────────────────────
+/** 關閉前（重新部署、重啟）：把每個人正在寫的檔案收尾、存進度；場次保留，重啟後接著錄 */
+async function flushAll() {
+  const jobs = [...runtime.keys()].map(guildId => detach(guildId));
+  await Promise.all(jobs);
+  save();
+}
+
+let shutdownBound = false;
+
 /** setup 時呼叫一次：載入進度、開始巡檢與清理 */
 function init(discordClient) {
   client = discordClient;
   load();
+  if (!shutdownBound) {
+    shutdownBound = true;
+    require('../../utils/processGuards').onShutdown(() => {
+      if (!campaigns.size) return undefined;
+      logger.info('VoiceRecord', '關閉前存好錄音檔與進度');
+      return flushAll();
+    });
+  }
   if (!voiceStateBound && client?.on) {
     voiceStateBound = true;
     client.on('voiceStateUpdate', onVoiceStateUpdate);
@@ -513,6 +534,7 @@ module.exports = {
   targetOf,
   KEEP_DAYS,
   _watch: watch,
+  _flushAll: flushAll,
   _save: save,
   _load: load,
   _onVoiceStateUpdate: onVoiceStateUpdate,
