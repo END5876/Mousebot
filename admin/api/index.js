@@ -24,6 +24,7 @@ function listFeatures() {
     ...(voicePage() ? ['voice'] : []),
     ...(on('voice') ? ['voice:join'] : []),
     ...(on('stt') ? ['voice:wakeWord'] : []),
+    ...(on('voiceRecord') ? ['voice:recording'] : []),
     ...(on('tts') ? ['tts'] : []),
     ...(on('notice') ? ['notify'] : []),
   ];

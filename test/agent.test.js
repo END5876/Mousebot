@@ -224,6 +224,31 @@ test('agent：FEATURES=notice 時通知頁沒有整點報時路由，語音頁�
   assert.equal(r.routes['/api/voice'], false);
 });
 
+test('agent：分軌錄音只在 VOICE_RECORD=1 時回報 voice:recording、註冊路由；公開模式一律沒有', MB_ONLY, () => {
+  const { spawnSync } = require('child_process');
+  const script = API_SCRIPT.replace(JSON.stringify(PROBE_PATHS), JSON.stringify(['/api/voice/1/recording']));
+  const run = (vars) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mousebot-agent-rec-'));
+    try {
+      const env = { ...process.env, MOUSEBOT_DATA_DIR: tmp, LOG_LEVEL: 'error', ...vars };
+      delete env.FEATURES;
+      const res = spawnSync(process.execPath, ['-e', script], { cwd: path.resolve(__dirname, '..'), env, encoding: 'utf8', timeout: 60_000 });
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(res.stdout);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const off = run({ VOICE_RECORD: '' });
+  assert.ok(!off.features.includes('voice:recording'));
+  assert.equal(off.routes['/api/voice/1/recording'], false);
+  const on = run({ VOICE_RECORD: '1' });
+  assert.ok(on.features.includes('voice:recording'));
+  assert.equal(on.routes['/api/voice/1/recording'], true);
+  const pub = run({ VOICE_RECORD: '1', PUBLIC_MODE: '1' });
+  assert.ok(!pub.features.includes('voice:recording'));
+});
+
 // GET /api/voice：music 沒啟用時多回傳 musicControl:false（面板據此不顯示「點歌」），啟用時不加這個欄位
 const VOICE_SCRIPT = `
 const { Router } = require('./admin/http');

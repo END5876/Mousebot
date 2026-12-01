@@ -44,6 +44,7 @@ module.exports = function registerVoice(router, client) {
   const sttOn = features.isEnabled('stt');
   const musicOn = features.isEnabled('music');
   const autoJoinOn = features.isEnabled('autojoin');
+  const recOn = features.isEnabled('voiceRecord');
   const voiceHandler = () => features.get('voice');
 
   const guildOf = (params) => {
@@ -67,6 +68,11 @@ module.exports = function registerVoice(router, client) {
             active: voiceHandler().isWakeWordActive(guild.id),
             defaultChannelId: voiceHandler().findTranscriptChannel(guild)?.id ?? null,
           },
+        } : {}),
+        // 分軌錄音（VOICE_RECORD=1 才有這個欄位）：沒在錄是 null
+        ...(recOn ? {
+          recording: voiceHandler().recordingInfo(guild.id),
+          recordingPersistent: voiceHandler().isPersistentChannel(guild.id),
         } : {}),
         voiceChannels: guildChannels(guild, VOICE_TYPES),
         textChannels: guildChannels(guild, TEXT_TYPES),
@@ -130,6 +136,35 @@ module.exports = function registerVoice(router, client) {
       if (result === 'already') throw new HttpError(409, '喚醒詞監聽已經在運行中');
       audit(`開始「${guild.name}」的喚醒詞監聽（轉錄到 #${textChannel.name}）`);
       return { active: true };
+    });
+  }
+
+  // ── 分軌錄音 ───────────────────────────────────────────
+  if (recOn) {
+    // body：{ action: 'start', targetMin?: number } | { action: 'stop' }
+    // 檔案只留在 Bot 的 data/recordings/<場次>/，管理員自己到主機上拿
+    router.post('/api/voice/:guildId/recording', async ({ params, body, audit }) => {
+      const guild = guildOf(params);
+      if (body.action === 'stop') {
+        const result = await voiceHandler().stopGuildRecording(guild.id);
+        if (!result) throw new HttpError(409, '這個伺服器目前沒有在錄音');
+        audit(`結束「${guild.name}」的分軌錄音（${result.users} 人、${result.files} 個檔案）`);
+        return { recording: null, ...result };
+      }
+      if (body.action !== 'start') throw new HttpError(400, '不支援的操作');
+
+      let targetMin = null;
+      if (body.targetMin !== undefined && body.targetMin !== null && body.targetMin !== '') {
+        targetMin = Number(body.targetMin);
+        if (!Number.isFinite(targetMin) || targetMin < 1 || targetMin > 600) throw new HttpError(400, '每人錄音長度要是 1～600 分鐘');
+      }
+      const result = voiceHandler().startGuildRecording(guild.id, { targetMin });
+      if (result === 'unavailable') throw new HttpError(409, '錄音功能沒有開啟（要設定 VOICE_RECORD=1）');
+      if (result === 'already') throw new HttpError(409, '這個伺服器已經在錄音了');
+      if (result === 'no_connection') throw new HttpError(409, 'Bot 不在這個伺服器的語音頻道，請先讓 Bot 加入');
+      const info = voiceHandler().recordingInfo(guild.id);
+      audit(`開始「${guild.name}」的分軌錄音（每人 ${Math.round(info.targetSec / 60)} 分鐘）`);
+      return { recording: info };
     });
   }
 

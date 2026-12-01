@@ -133,6 +133,17 @@ const MODULES = [
   { name: 'aiTools', hidden: true, entry: 'handlers/ai/tools', requires: ['ai'] },
   { name: 'aiTts', hidden: true, entry: 'handlers/ai/aiTTS', requires: ['ai', 'tts'] },
   { name: 'gugu', hidden: true, entry: 'handlers/ai/gugugagaGenerator', requires: ['ai'] },
+  // 分軌錄音（/voice recording）：會存下語音，預設關閉，要 VOICE_RECORD=1 才啟用；公開模式一律不提供
+  {
+    name: 'voiceRecord',
+    hidden: true,
+    entry: 'handlers/voice/voiceRecorder',
+    requires: ['voice'],
+    missing: () => {
+      if (require('./publicMode').isPublicMode()) return '公開模式不提供錄音';
+      return process.env.VOICE_RECORD?.trim() === '1' ? null : '未設定 VOICE_RECORD=1';
+    },
+  },
 ];
 
 const presentMemo = new Map();

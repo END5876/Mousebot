@@ -276,6 +276,7 @@ Mousebot/
 | `/voice stt [action]` | 喚醒詞語音辨識：開啟／關閉，留空查看目前狀態 |
 | `/voice silence` | 管理靜音防踢功能（選單操作） |
 | `/voice record-button` | 在頻道發送手動觸發錄音的按鈕 |
+| `/voice recording [action]` | 分軌錄音：開始／結束，留空查看每個人的進度。錄頻道裡每個人，各錄滿 1 小時有效聲音就停，檔案存在 `data/recordings/`（要設 `VOICE_RECORD=1`） |
 
 ### `/play` — 播放音樂
 

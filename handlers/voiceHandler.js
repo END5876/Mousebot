@@ -28,6 +28,10 @@ const { isPublicMode } = require('../utils/publicMode');
 const stt = () => features.get('stt');
 const ai  = () => features.get('ai');
 const tts = () => features.get('tts');
+const rec = () => features.get('voiceRecord');
+
+const { isOwner } = require('../utils/config');
+const embedColors = require('../utils/embedColors');
 
 const STT_UNAVAILABLE_MESSAGE = '❌ 語音辨識未啟用（未設定 GROQ_API_KEY 或 FEATURES 未包含 stt）';
 
@@ -60,6 +64,7 @@ const watchedConnections = new WeakSet();
 // interactionCreate 防重複註冊
 let heyjqnBound      = false;
 let silenceMenuBound = false;
+let recInitialized   = false;
 
 // ── heyjqn 按鈕工具 ───────────────────────────────────────
 function buildHeyJqnButton(guildId, disabled = false) {
@@ -313,7 +318,7 @@ function stopWakeWord(guildId) {
  * 建立 /voice 指令。sttOn 時的呼叫順序必須和改成條件式之前完全相同，
  * 指令 JSON 才會一致（不一致的話開機會重新 PUT 全域指令）。
  */
-function buildVoiceCommand(sttOn) {
+function buildVoiceCommand(sttOn, recOn = false) {
   const builder = new SlashCommandBuilder()
     .setName('voice')
     .setDescription('語音頻道相關功能')
@@ -340,6 +345,22 @@ function buildVoiceCommand(sttOn) {
   if (sttOn) {
     builder.addSubcommand(sub => sub.setName('record-button').setDescription('發送手動錄音按鈕'));
   }
+  // 分軌錄音（VOICE_RECORD=1 才有）放最後，沒開時指令 JSON 和以前一樣
+  if (recOn) {
+    builder.addSubcommand(sub =>
+      sub.setName('recording')
+        .setDescription('分軌錄音：頻道裡每個人各錄一份，留空則查看進度')
+        .addStringOption(opt =>
+          opt.setName('action')
+            .setDescription('選擇操作，留空則查看目前狀態')
+            .addChoices(
+              { name: '開始', value: 'start' },
+              { name: '結束', value: 'stop' },
+              { name: '查看狀態', value: 'status' },
+            )
+        )
+    );
+  }
   return builder;
 }
 
@@ -357,6 +378,7 @@ const voiceCommand = {
       case 'status':         return handleStatus(interaction);
       case 'silence':        return handleSilenceCommand(interaction);
       case 'record-button':  return handleRecordButton(interaction);
+      case 'recording':      return handleRecording(interaction, interaction.options.getString('action') ?? 'status');
     }
   }
 };
@@ -540,6 +562,150 @@ async function handleRecordButton(interaction) {
       });
 }
 
+// ── /voice recording [action]（分軌錄音） ────────────────
+// 錄頻道裡每個真人（不含 Bot），每人錄滿目標分鐘數的有效聲音就停。
+// 只有管理員自己用：不發公告、不私訊，檔案留在 data/recordings/<場次>/ 讓管理員到主機上拿
+const REC_UNAVAILABLE_MESSAGE = '❌ 錄音功能沒有開啟（要在 Bot 設定 VOICE_RECORD=1）';
+
+function canControlRecording(interaction) {
+  if (isOwner(interaction.user.id)) return true;
+  return !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+}
+
+function formatMinutes(seconds) {
+  return `${(seconds / 60).toFixed(1)} 分`;
+}
+
+/**
+ * 錄音進度（Discord 指令和管理面板共用）；沒有在錄時回傳 null
+ * users 依有效秒數由多到少；state：done 錄滿、recording 正在錄、away 不在頻道
+ */
+function recordingInfo(guildId) {
+  const recorder = rec();
+  const c = recorder?.getCampaign(guildId);
+  if (!c) return null;
+  const active = new Set(recorder.activeUserIds(guildId));
+  return {
+    id: c.id,
+    folder: `data/recordings/${c.id}/`,
+    startedAt: c.startedAt,
+    attached: recorder.isAttached(guildId),
+    targetSec: recorder.targetOf(c),
+    users: Object.entries(c.users)
+      .map(([id, u]) => ({
+        id,
+        name: u.name,
+        effectiveSec: u.effectiveSec,
+        keptSec: u.keptSec ?? 0,
+        files: u.files.length,
+        state: u.done ? 'done' : active.has(id) ? 'recording' : 'away',
+      }))
+      .sort((a, b) => b.effectiveSec - a.effectiveSec),
+  };
+}
+
+/**
+ * 開始錄音（Discord 指令和管理面板共用）：Bot 要已經在這個伺服器的語音頻道
+ * @returns {'started'|'already'|'no_connection'|'unavailable'}
+ */
+function startGuildRecording(guildId, { starterId = null, targetMin = null } = {}) {
+  if (!features.isEnabled('voiceRecord')) return 'unavailable';
+  if (rec().getCampaign(guildId)) return 'already';
+  if (!getVoiceConnection(guildId)) return 'no_connection';
+  rec().startRecording({ guildId, starterId, targetMin });
+  return 'started';
+}
+
+/** 結束錄音；沒有在錄時回傳 null */
+async function stopGuildRecording(guildId) {
+  const recorder = rec();
+  if (!recorder?.getCampaign(guildId)) return null;
+  const result = await recorder.stopRecording(guildId);
+  const users = Object.values(result.users);
+  return {
+    id: result.id,
+    folder: `data/recordings/${result.id}/`,
+    users: users.length,
+    files: users.reduce((n, u) => n + u.files.length, 0),
+  };
+}
+
+/** 檢查這個語音頻道有沒有設 /autojoin 常駐（沒設的話 Bot 重啟後不會自己回來錄） */
+function isPersistentChannel(guildId) {
+  const channelId = getVoiceConnection(guildId)?.joinConfig?.channelId;
+  const aj = features.get('autojoin')?.getAutoJoinConfig?.();
+  return !!(aj?.enabled && channelId && aj.targetChannelId === channelId);
+}
+
+function buildRecordingStatus(guildId) {
+  const info = recordingInfo(guildId);
+  const target = info.targetSec;
+  const days = ((Date.now() - info.startedAt) / 86400000).toFixed(1);
+  const mark = { done: '✅', recording: '🎙️', away: '⏸️' };
+  const rows = info.users.map(u =>
+    `${mark[u.state]} ${u.name}：${formatMinutes(Math.min(u.effectiveSec, target))} / ${formatMinutes(target)}`);
+  return new EmbedBuilder()
+    .setColor(embedColors.NEUTRAL)
+    .setTitle('🎙️ 分軌錄音中')
+    .setDescription([
+      info.attached ? `已錄 ${days} 天` : `已錄 ${days} 天・⚠️ Bot 不在語音頻道，回到頻道後會接著錄`,
+      `檔案：\`${info.folder}\``,
+      '',
+      ...(rows.length ? rows : ['還沒有錄到任何人']),
+    ].join('\n'))
+    .setFooter({ text: '✅ 錄滿　🎙️ 正在錄　⏸️ 不在頻道' });
+}
+
+// 回覆一律只有下指令的人看得到
+const ephemeral = (interaction, payload) =>
+  interaction.reply({ ...(typeof payload === 'string' ? { content: payload } : payload), flags: MessageFlags.Ephemeral });
+
+async function handleRecording(interaction, action) {
+  if (!features.isEnabled('voiceRecord')) return ephemeral(interaction, REC_UNAVAILABLE_MESSAGE);
+  const guildId = interaction.guildId;
+  const campaign = rec().getCampaign(guildId);
+
+  if (action === 'status') {
+    if (!campaign) return ephemeral(interaction, '⏸️ 目前沒有在錄音。用 `/voice recording action:開始` 開始');
+    return ephemeral(interaction, { embeds: [buildRecordingStatus(guildId)] });
+  }
+
+  if (!canControlRecording(interaction)) {
+    return ephemeral(interaction, '❌ 只有 Bot 擁有者或伺服器管理員可以開始或結束錄音');
+  }
+
+  if (action === 'stop') {
+    const result = await stopGuildRecording(guildId);
+    if (!result) return ephemeral(interaction, '❌ 目前沒有在錄音');
+    return ephemeral(interaction, result.files
+      ? `⏹️ 錄音已結束：${result.users} 人、${result.files} 個檔案，在 \`${result.folder}\``
+      : '⏹️ 錄音已結束，沒有錄到任何聲音');
+  }
+
+  // start
+  if (campaign) return ephemeral(interaction, '🎙️ 已經在錄音了，用 `/voice recording` 查看進度');
+
+  let connection = getVoiceConnection(guildId);
+  const userChannel = interaction.member?.voice?.channel;
+  if (!connection && !userChannel) return ephemeral(interaction, '❌ 請先進語音頻道，再開始錄音');
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    if (!connection) connection = await joinChannel(userChannel);
+    startGuildRecording(guildId, { starterId: interaction.user.id });
+    const info = recordingInfo(guildId);
+    await interaction.editReply([
+      `🎙️ 開始錄音：頻道裡每個人錄滿 ${formatMinutes(info.targetSec)}有效聲音就停`,
+      `檔案在 \`${info.folder}\``,
+      // Bot 重啟或斷線後要回到頻道才會接著錄；沒設常駐（/autojoin）時提醒一句
+      ...(isPersistentChannel(guildId) ? [] : ['⚠️ 這個頻道沒有設定 `/autojoin` 常駐，Bot 重啟後不會自己回來錄']),
+    ].join('\n'));
+  } catch (err) {
+    logger.error('VoiceRecord', '開始錄音失敗：', err);
+    await interaction.editReply({ content: '❌ 開始錄音失敗，請稍後再試' }).catch(() => {});
+  }
+}
+
 // ── /voice silence（選單式） ─────────────────────────────
 async function handleSilenceCommand(interaction) {
       const guildId    = interaction.guildId;
@@ -571,8 +737,15 @@ async function handleSilenceCommand(interaction) {
 // ════════════════════════════════════════════════════════
 function setupVoiceCommands(client) {
   const sttOn = features.isEnabled('stt');
-  voiceCommand.data = buildVoiceCommand(sttOn);
+  const recOn = features.isEnabled('voiceRecord');
+  voiceCommand.data = buildVoiceCommand(sttOn, recOn);
   client.commands.set(voiceCommand.data.name, voiceCommand);
+
+  // ── 分軌錄音（VOICE_RECORD=1 才啟用）：載入上次的進度接著錄 ──
+  if (recOn && !recInitialized) {
+    recInitialized = true;
+    rec().init(client);
+  }
 
   // ── interactionCreate: silence 選單（防重複註冊）──────
   if (!silenceMenuBound) {
@@ -774,9 +947,9 @@ function setupVoiceCommands(client) {
   }
 
   // 依實際註冊的子指令組字串；全開時和以前的文字相同
-  bootSummary.report('語音頻道 (/voice)', 'ok', sttOn
+  bootSummary.report('語音頻道 (/voice)', 'ok', (sttOn
     ? 'join / leave / stt / silence / record-button'
-    : 'join / leave / status / silence');
+    : 'join / leave / status / silence') + (recOn ? ' / recording' : ''));
 }
 
 module.exports = {
@@ -790,4 +963,8 @@ module.exports = {
   isWakeWordActive,
   startWakeWord,
   stopWakeWord,
+  recordingInfo,
+  startGuildRecording,
+  stopGuildRecording,
+  isPersistentChannel,
 };
