@@ -23,7 +23,7 @@ const { EndBehaviorType, VoiceConnectionStatus, getVoiceConnection } = require('
 const logger = require('../../utils/logger');
 const { dataPath } = require('../../utils/dataDir');
 const { readJson, writeJsonAtomic } = require('../../utils/jsonStore');
-const { OggOpusWriter } = require('./oggOpusWriter');
+const { OggOpusWriter, opusPacketSamples } = require('./oggOpusWriter');
 
 const num = (v, d) => {
   const n = Number(v);
@@ -139,12 +139,18 @@ function measurePcm(pcm, voicedDb = VOICED_DB()) {
   return { totalSec: samples / 48000, voicedSec: voiced / 48000 };
 }
 
+// 解碼器：正式環境用 @discordjs/opus；測試可以換成假的（CI 用 --ignore-scripts 安裝，沒有編譯原生模組）
+const defaultDecoderFactory = () => {
+  const { OpusEncoder } = require('@discordjs/opus');
+  return new OpusEncoder(48000, 2);
+};
+let decoderFactory = defaultDecoderFactory;
+
 function newDecoder() {
   try {
-    const { OpusEncoder } = require('@discordjs/opus');
-    return new OpusEncoder(48000, 2);
+    return decoderFactory();
   } catch (err) {
-    logger.warn('VoiceRecord', `無法建立 Opus 解碼器，有效秒數改用總秒數計算：${err.message}`);
+    logger.warn('VoiceRecord', `無法建立 Opus 解碼器，不去靜音、有效秒數改用總秒數計算：${err.message}`);
     return null;
   }
 }
@@ -264,6 +270,11 @@ function onPacket(c, userId, track, packet) {
   if (measured) {
     u.totalSec += measured.totalSec;
     u.effectiveSec += measured.voicedSec;
+  } else if (!track.decoder) {
+    // 沒有解碼器：量不到音量，收到多少就算多少
+    const sec = opusPacketSamples(packet) / 48000;
+    u.totalSec += sec;
+    u.effectiveSec += sec;
   }
   // 沒有解碼器（量不到音量）時全部照寫，交給 prep_dataset 處理
   gateAndWrite(c, u, track, packet, measured ? measured.voicedSec > 0 : !track.decoder);
@@ -506,4 +517,6 @@ module.exports = {
   _load: load,
   _onVoiceStateUpdate: onVoiceStateUpdate,
   _reset,
+  /** 測試用：換掉 Opus 解碼器（傳 null 還原） */
+  _setDecoderFactory: (fn) => { decoderFactory = fn ?? defaultDecoderFactory; },
 };

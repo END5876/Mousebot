@@ -1,5 +1,8 @@
 // 分軌錄音：Ogg Opus 封裝格式正確（ffmpeg 解得開、長度對）、錄所有真人（不錄 Bot）、
 // 有效秒數只算有聲音沒爆音的部分、錄滿就停、離開頻道關檔、重啟接著錄、斷線重連接回、結束與清理
+//
+// CI 用 npm ci --ignore-scripts 安裝，@discordjs/opus 原生模組沒有編譯：
+// 錄音流程一律用假的編解碼（封包第 2 個位元組代表音量），需要真的 Opus＋ffmpeg 的測試在沒有時略過。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -20,7 +23,9 @@ test.after(() => {
 });
 
 // ── 測試素材 ──
-const { OpusEncoder } = require('@discordjs/opus');
+const HAS_OPUS = (() => {
+  try { new (require('@discordjs/opus').OpusEncoder)(48000, 2); return true; } catch { return false; }
+})();
 function pcmFrame(k, amp) {
   const pcm = Buffer.alloc(960 * 4);
   for (let i = 0; i < 960; i++) {
@@ -30,11 +35,19 @@ function pcmFrame(k, amp) {
   }
   return pcm;
 }
-// n 個 20ms 雙聲道封包（和 Discord 送來的一樣）
+// 真的 Opus：n 個 20ms 雙聲道封包（和 Discord 送來的一樣）
 function opusPackets(n, amp = 8000) {
-  const enc = new OpusEncoder(48000, 2);
+  const enc = new (require('@discordjs/opus').OpusEncoder)(48000, 2);
   return Array.from({ length: n }, (_, k) => enc.encode(pcmFrame(k, amp)));
 }
+
+// 假的 Opus：TOC 0xF8（CELT 20ms，960 個取樣）＋音量等級（0 靜音、1 講話、2 削頂）＋序號
+const LEVEL_AMP = [0, 8000, 40000];
+function packets(n, level = 1) {
+  return Array.from({ length: n }, (_, k) => Buffer.from([0xF8, level, k & 0xFF]));
+}
+const fakeDecoder = () => ({ decode: (p) => pcmFrame(p[2], LEVEL_AMP[p[1]]) });
+recorder._setDecoderFactory(fakeDecoder);
 
 const ffmpeg = (() => {
   for (const bin of ['ffmpeg', (() => { try { return require('ffmpeg-static'); } catch { return null; } })()]) {
@@ -56,7 +69,9 @@ test('oggCrc：已知值', () => {
   assert.equal(oggCrc(Buffer.from('123456789')), 0x89A1897F);
 });
 
-test('OggOpusWriter：ffmpeg 解得開，長度正確', { skip: !ffmpeg && '沒有 ffmpeg' }, async () => {
+const REAL = { skip: (!HAS_OPUS && '沒有編譯 @discordjs/opus') || (!ffmpeg && '沒有 ffmpeg') };
+
+test('OggOpusWriter：ffmpeg 解得開，長度正確', REAL, async () => {
   const file = path.join(TMP, 'w.ogg');
   const w = new OggOpusWriter(file);
   for (const p of opusPackets(250)) w.writePacket(p); // 5 秒
@@ -123,11 +138,11 @@ test('錄音：錄所有真人、不錄 Bot；有效秒數不含靜音；離開�
   assert.equal(recorder.isAttached(GUILD), true);
   const dir = path.join(TMP, 'recordings', c.id);
 
-  await speak(conn, 'b1', opusPackets(10));
+  await speak(conn, 'b1', packets(10));
   assert.equal(conn.receiver.subscriptions.has('b1'), false, '不錄 Bot');
 
-  await speak(conn, 'u1', opusPackets(50));           // 1 秒有聲音
-  await speak(conn, 'u2', opusPackets(50, 0));        // 1 秒靜音
+  await speak(conn, 'u1', packets(50));           // 1 秒有聲音
+  await speak(conn, 'u2', packets(50, 0));        // 1 秒靜音
   assert.deepEqual(recorder.activeUserIds(GUILD).sort(), ['u1', 'u2']);
   assert.ok(Math.abs(c.users.u1.effectiveSec - 1) < 0.05, `u1 有效 ${c.users.u1.effectiveSec}`);
   assert.equal(c.users.u2.effectiveSec, 0);
@@ -137,7 +152,7 @@ test('錄音：錄所有真人、不錄 Bot；有效秒數不含靜音；離開�
   leave('u1');
   await tick();
   assert.equal(conn.receiver.subscriptions.has('u1'), false);
-  await speak(conn, 'u1', opusPackets(25));
+  await speak(conn, 'u1', packets(25));
   assert.deepEqual(c.users.u1.files, [path.join('阿明', `${c.id}_001.ogg`), path.join('阿明', `${c.id}_002.ogg`)]);
 
   // 重啟：存檔 → 清掉記憶體 → 重新 init，巡檢時接回連線，檔案序號接下去
@@ -155,20 +170,13 @@ test('錄音：錄所有真人、不錄 Bot；有效秒數不含靜音；離開�
 
   // 錄滿（3 秒）：送出 userDone、退訂、之後開口也不再錄
   const done = new Promise(r => recorder.events.once('userDone', (g, u) => r(u)));
-  await speak(conn, 'u1', opusPackets(100));
+  await speak(conn, 'u1', packets(100));
   assert.equal(await done, 'u1');
   assert.equal(c2.users.u1.done, true);
   assert.equal(c2.users.u1.files.at(-1), path.join('阿明', `${c.id}_003.ogg`));
-  await speak(conn, 'u1', opusPackets(10));
+  await speak(conn, 'u1', packets(10));
   assert.equal(conn.receiver.subscriptions.has('u1'), false);
-  const files = recorder.userFiles(c2, 'u1');
-  assert.equal(files.length, 3);
-  if (ffmpeg) {
-    for (const f of files) {
-      const r = spawnSync(ffmpeg, ['-v', 'error', '-i', f, '-f', 'null', '-']);
-      assert.equal(r.status, 0, `${f}：${r.stderr}`);
-    }
-  }
+  assert.equal(recorder.userFiles(c2, 'u1').length, 3);
 
   // 結束：沒有檔案的人刪掉（u2 只有靜音，沒寫任何檔），進度檔不再有這一場
   assert.deepEqual(c2.users.u2.files, []);
@@ -187,25 +195,51 @@ test('錄音：邊錄邊去掉靜音，講話前後各留一點', async (t) => {
   recorder.init(fakeClient());
   const c = recorder.startRecording({ guildId: GUILD, textChannelId: 'tc', starterId: 'u1' });
 
-  // 1 秒講話 → 2 秒靜音 → 1 秒講話：寫進檔案的是 1 + 0.3（尾音）+ 0.12（句首）+ 1 ≈ 2.42 秒
-  const voiced = opusPackets(50);
-  const enc = new OpusEncoder(48000, 2);
-  const silent = Array.from({ length: 100 }, (_, k) => enc.encode(pcmFrame(k, 0)));
-  await speak(conn, 'u1', [...voiced, ...silent, ...voiced]);
+  // 1 秒講話 → 2 秒靜音 → 1 秒講話：寫進檔案的是 1 + 0.3（尾音）+ 0.12（句首）+ 1 = 2.42 秒
+  await speak(conn, 'u1', [...packets(50), ...packets(100, 0), ...packets(50)]);
+  // 爆音：算收到、不算有效，但照樣寫進檔案（交給 prep_dataset 整段丟掉）
+  await speak(conn, 'u1', packets(10, 2));
   const u = c.users.u1;
-  assert.ok(Math.abs(u.totalSec - 4) < 0.05, `收到 ${u.totalSec}`);
-  assert.ok(Math.abs(u.keptSec - 2.42) < 0.1, `寫入 ${u.keptSec}`);
+  assert.ok(Math.abs(u.totalSec - 4.2) < 0.001, `收到 ${u.totalSec}`);
+  assert.ok(Math.abs(u.effectiveSec - 2) < 0.001, `有效 ${u.effectiveSec}`);
+  assert.ok(Math.abs(u.keptSec - 2.62) < 0.001, `寫入 ${u.keptSec}`);
+  await recorder.stopRecording(GUILD);
+  recorder._reset();
+});
 
+test('錄音：沒有 Opus 解碼器時全部照寫，收到多少算多少', async (t) => {
+  recorder._setDecoderFactory(() => { throw new Error('no opus'); });
+  t.after(() => recorder._setDecoderFactory(fakeDecoder));
+  const conn = joinVoiceChannel({ channelId: VC, guildId: GUILD, adapterCreator: () => ({ sendPayload: () => true, destroy() {} }) });
+  t.after(() => { try { conn.destroy(); } catch {} });
+  recorder.init(fakeClient());
+  const c = recorder.startRecording({ guildId: GUILD, starterId: null });
+  await speak(conn, 'u1', [...packets(50), ...packets(50, 0)]);
+  assert.ok(Math.abs(c.users.u1.effectiveSec - 2) < 0.001);
+  assert.ok(Math.abs(c.users.u1.keptSec - 2) < 0.001);
+  await recorder.stopRecording(GUILD);
+  recorder._reset();
+});
+
+test('錄音（真的 Opus）：去掉靜音後的檔案 ffmpeg 解得開，長度等於寫入的秒數', REAL, async (t) => {
+  recorder._setDecoderFactory(null);
+  t.after(() => recorder._setDecoderFactory(fakeDecoder));
+  const conn = joinVoiceChannel({ channelId: VC, guildId: GUILD, adapterCreator: () => ({ sendPayload: () => true, destroy() {} }) });
+  t.after(() => { try { conn.destroy(); } catch {} });
+  recorder.init(fakeClient());
+  const c = recorder.startRecording({ guildId: GUILD, starterId: null });
+
+  await speak(conn, 'u1', [...opusPackets(50), ...opusPackets(100, 0), ...opusPackets(50)]);
+  const u = c.users.u1;
+  assert.ok(Math.abs(u.keptSec - 2.42) < 0.1, `寫入 ${u.keptSec}`);
   leave('u1');
   await tick();
-  const [file] = recorder.userFiles(c, 'u1');
   await new Promise(r => setTimeout(r, 50));
-  if (ffmpeg) {
-    const r = spawnSync(ffmpeg, ['-v', 'error', '-i', file, '-f', 's16le', '-ac', '1', '-ar', '48000', '-'], { maxBuffer: 1 << 24 });
-    assert.equal(r.status, 0, r.stderr.toString());
-    const seconds = r.stdout.length / 2 / 48000;
-    assert.ok(Math.abs(seconds - 2.42) < 0.1, `檔案長 ${seconds} 秒`);
-  }
+  const [file] = recorder.userFiles(c, 'u1');
+  const r = spawnSync(ffmpeg, ['-v', 'error', '-i', file, '-f', 's16le', '-ac', '1', '-ar', '48000', '-'], { maxBuffer: 1 << 24 });
+  assert.equal(r.status, 0, r.stderr.toString());
+  const seconds = r.stdout.length / 2 / 48000;
+  assert.ok(Math.abs(seconds - u.keptSec) < 0.05, `檔案長 ${seconds} 秒，寫入 ${u.keptSec} 秒`);
   await recorder.stopRecording(GUILD);
   recorder._reset();
 });
@@ -214,7 +248,7 @@ test('錄音：連線斷掉就暫停，新連線出現後接回', async (t) => {
   const conn = joinVoiceChannel({ channelId: VC, guildId: GUILD, adapterCreator: () => ({ sendPayload: () => true, destroy() {} }) });
   recorder.init(fakeClient());
   const c = recorder.startRecording({ guildId: GUILD, textChannelId: 'tc', starterId: 'u1' });
-  await speak(conn, 'u3', opusPackets(10));
+  await speak(conn, 'u3', packets(10));
   assert.equal(c.users.u3.name, 'abc'); // 不能當檔名的字元去掉
 
   conn.destroy();
@@ -227,7 +261,7 @@ test('錄音：連線斷掉就暫停，新連線出現後接回', async (t) => {
   t.after(() => { try { conn2.destroy(); } catch {} });
   recorder._watch();
   assert.equal(recorder.isAttached(GUILD), true);
-  await speak(conn2, 'u3', opusPackets(10));
+  await speak(conn2, 'u3', packets(10));
   assert.equal(c.users.u3.files.length, 2);
 
   assert.throws(() => recorder.startRecording({ guildId: GUILD, textChannelId: 'tc', starterId: 'u1' }), /already/);
