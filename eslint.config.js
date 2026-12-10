@@ -19,6 +19,9 @@ module.exports = [
       'no-console': 'error',
       'no-unused-vars': ['warn', { args: 'none', caughtErrors: 'none', ignoreRestSiblings: true }],
       'no-empty': ['error', { allowEmptyCatch: true }],
+      // ESLint 10 新增的推薦規則：只是寫法建議，關掉以維持既有程式碼不變
+      'no-useless-assignment': 'off',
+      'preserve-caught-error': 'off',
       // UI 文字裡刻意用全形空白對齊
       'no-irregular-whitespace': ['error', { skipStrings: true, skipTemplates: true, skipComments: true }],
     },

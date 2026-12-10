@@ -140,7 +140,7 @@ docker build -t mousebot .
 docker run -d --name mousebot --restart unless-stopped --env-file .env -v "$(pwd)/data:/app/data" mousebot
 ```
 
-Docker image 以 `node:22-slim` 為基底，已透過 **supervisord** 同時管理 Node.js 主程式與 Python OWW 服務，並自動安裝 `edge-tts`、`yt-dlp` 等執行期工具，無需額外設定。分帳網頁介面已獨立成另一個專案與服務（splitbill-service）；容器內只有選用的管理 API 會開 port（預設只監聽 127.0.0.1，見「管理面板」）。
+Docker image 以 `node:24-slim` 為基底，已透過 **supervisord** 同時管理 Node.js 主程式與 Python OWW 服務，並自動安裝 `edge-tts`、`yt-dlp` 等執行期工具，無需額外設定。分帳網頁介面已獨立成另一個專案與服務（splitbill-service）；容器內只有選用的管理 API 會開 port（預設只監聽 127.0.0.1，見「管理面板」）。
 
 ### 方法二：本機直接執行
 
@@ -371,7 +371,7 @@ Mousebot/
 ### 容器架構（supervisord 管理三個程序）
 
 ```
-Docker Container (node:22-slim)
+Docker Container (node:24-slim)
 ├── [Node.js] bgutil PO Token Provider   ← 優先啟動（priority=1），供 yt-dlp 索取 PO Token；只在 music 開啟時自動啟動
 ├── [Python] OWW Server (Flask)   ← 優先啟動（priority=1）；只在 STT 開啟時自動啟動
 │     ├── 端點：/health、/detect、/pause、/resume、/reset
