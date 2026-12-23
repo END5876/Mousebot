@@ -63,6 +63,13 @@ const MODULES = [
     intents: ['GuildMessages', 'MessageContent'],
   },
   {
+    name: 'xlinkfixer',
+    label: 'X 連結預覽修復',
+    entry: 'handlers/xLinkFixerHandler',
+    setup: (m, client) => m.setupXLinkFixer(client),
+    intents: ['GuildMessages', 'MessageContent'],
+  },
+  {
     name: 'ai',
     label: 'AI 對話 (/ai)',
     entry: 'handlers/ai/aiHandler',
