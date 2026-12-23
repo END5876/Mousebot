@@ -74,7 +74,7 @@ test('FEATURES=music,autojoin：只註冊 autojoin、music、play，intents 只�
   const off = r.rows.filter(row => row.state === 'off');
   assert.deepEqual(
     off.map(row => row.name),
-    ['語音頻道 (/voice)', '語音辨識 STT', '基本指令', '自訂回應 (/response)', 'AI 對話 (/ai)',
+    ['語音頻道 (/voice)', '語音辨識 STT', '基本指令', '自訂回應 (/response)', 'X 連結預覽修復', 'AI 對話 (/ai)',
       '文字轉語音 (/tts)', '限免通知 (/notify)', '整點報時 (/timeannounce)',
       '分帳系統 (/splitbill panel / quick / attach)'],
   );
@@ -108,7 +108,7 @@ test('沒有 SPLITBILL_SERVICE_URL：/splitbill 不註冊', () => {
 test('全開：所有模組都 setup，沒有 off／warn 列，intents 和以前寫死的 5 個相同', () => {
   const r = setup({});
   assert.deepEqual(r.enabled,
-    ['voice', 'stt', 'basic', 'responses', 'ai', 'autojoin', 'tts', 'notice', 'timeannounce', 'splitbill', 'music']);
+    ['voice', 'stt', 'basic', 'responses', 'xlinkfixer', 'ai', 'autojoin', 'tts', 'notice', 'timeannounce', 'splitbill', 'music']);
   assert.deepEqual(r.rows, []);
   assert.deepEqual(r.intents, ALL_INTENTS);
   assert.deepEqual(r.commands, [
@@ -126,7 +126,7 @@ test('FEATURES=foo：回報一列 warn，所有模組都被排除', () => {
   assert.equal(warn.length, 1);
   assert.equal(warn[0].name, 'FEATURES');
   assert.match(warn[0].detail, /^不認得的模組：foo（可用：voice, stt, basic, /);
-  assert.equal(r.rows.filter(row => row.state === 'off').length, 11);
+  assert.equal(r.rows.filter(row => row.state === 'off').length, 12);
   assert.equal(r.rows.at(-1).state, 'warn');
 });
 

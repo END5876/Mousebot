@@ -109,7 +109,7 @@ test('parseFeatures：hidden 條目不能寫進 FEATURES', () => {
 
 test('list()：不含 hidden，順序和 setup 順序相同', () => {
   assert.deepEqual(features.list(), [
-    'voice', 'stt', 'basic', 'responses', 'ai', 'autojoin', 'tts', 'notice', 'timeannounce', 'splitbill', 'music', 'privacy',
+    'voice', 'stt', 'basic', 'responses', 'xlinkfixer', 'ai', 'autojoin', 'tts', 'notice', 'timeannounce', 'splitbill', 'music', 'privacy',
   ]);
 });
 

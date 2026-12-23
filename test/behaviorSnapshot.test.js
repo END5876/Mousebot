@@ -127,7 +127,7 @@ async function runChild() {
   const offRows = [];
   const enabled = features.setupModules(client, (...row) => offRows.push(row));
   // 全開：每個模組都要 setup，沒有任何 off／warn 列
-  const ALL = ['voice', 'stt', 'basic', 'responses', 'ai', 'autojoin', 'tts', 'notice', 'timeannounce', 'splitbill', 'music'];
+  const ALL = ['voice', 'stt', 'basic', 'responses', 'xlinkfixer', 'ai', 'autojoin', 'tts', 'notice', 'timeannounce', 'splitbill', 'music'];
   if (JSON.stringify(enabled) !== JSON.stringify(ALL) || offRows.length) {
     throw new Error(`setupModules 結果不對：${JSON.stringify({ enabled, offRows })}`);
   }
