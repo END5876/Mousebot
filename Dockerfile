@@ -3,7 +3,7 @@ ARG BGUTIL_VERSION=2.0.2
 
 # ── 建置 bgutil PO Token Provider HTTP 伺服器（git / devDependencies 只留在這個 stage）──
 # 基底映像固定到 digest，每次建置內容一致；新版由 Dependabot 每月開 PR 更新
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS bgutil-build
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS bgutil-build
 ARG BGUTIL_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -15,7 +15,7 @@ RUN git clone --depth 1 --single-branch --branch ${BGUTIL_VERSION} \
     npm prune --omit=dev && \
     mkdir -p /opt/bgutil && cp -r build node_modules package.json /opt/bgutil/
 
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 ARG BGUTIL_VERSION
 
 # ── 系統依賴 ────────────────────────────────────────────
